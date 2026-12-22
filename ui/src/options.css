@@ -1,4 +1,18 @@
-@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap');
+.model-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.model-note {
+  grid-column: 1 / -1;
+}
+
+.model-warning {
+  margin: 0;
+  font-size: .88rem;
+  color: var(--danger);
+}
 
 :root {
   --bg: #ecf4fb;
@@ -996,6 +1010,10 @@ body.dark-mode .meta-chip.optional {
   font-size: 0.95rem;
   min-width: 184px;
   box-shadow: 0 14px 28px rgba(9, 24, 45, 0.3);
+}
+
+.options-root:has(.custom-model-entry) .floating-save-btn {
+  visibility: hidden;
 }
 
 .floating-save-btn.attention {

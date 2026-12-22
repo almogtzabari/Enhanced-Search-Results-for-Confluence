@@ -564,7 +564,7 @@ export function AiModal({
                 </div>
                 <div class="ai-model-picker">
                   <CustomSelect
-                    id="ai-model-modal"
+                    allowCustom id="ai-model-modal"
                     ariaLabel="AI model"
                     value={selectedAiModel}
                     options={aiModelOptions}

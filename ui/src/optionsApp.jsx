@@ -1,18 +1,17 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
-  AI_MODEL_OPTIONS,
   CONVERSATION_STORE,
   DB_NAME,
   DB_VERSION,
   DEFAULT_AI_MODEL,
-  retiredModelFallbacks,
   SUMMARY_STORE,
 } from './shared/constants.js';
 import { CustomSelect } from './components/CustomSelect.jsx';
 import { clearObjectStores } from './services/indexedDb.js';
 import { requestOriginsPermission } from './services/permissions.js';
 import { getChrome, getLocal, getSync, setLocal, setSync, subscribeStorageChanges } from './services/storage.js';
-import { normalizeResponsesUrl } from './shared/openai.js';
+import { normalizeApiBase } from './shared/openai.js';
+import { modelRequest, useModelCatalog } from './services/modelCatalog.js';
 
 const DEFAULT_RESULTS_PER_REQUEST = 75;
 const STORAGE_WRITE_DEBOUNCE_MS = 320;
@@ -20,7 +19,6 @@ const STATUS_FADE_START_MS = 9400;
 const STATUS_AUTO_DISMISS_MS = 10000;
 const AI_OPTIONS_ANIMATION_MS = 220;
 const FLOATING_PRIMARY_ACTION_DEFAULT = 'search';
-const DEFAULT_OPENAI_API_BASE_URL = 'https://api.openai.com/v1';
 
 const floatingPrimaryActionOptions = [
   { value: 'search', label: 'Search' },
@@ -189,8 +187,12 @@ export function OptionsApp() {
     apiKey: false,
   });
 
-  const [testingApiKey, setTestingApiKey] = useState(false);
-  const [apiKeyTestResult, setApiKeyTestResult] = useState('');
+  const [testingModel, setTestingModel] = useState(false);
+  const [keyDirty, setKeyDirty] = useState(false);
+  const [connectionSaved, setConnectionSaved] = useState(false);
+  const changedEndpoint = customApiEndpoint.trim() !== saveBaseline.endpoint;
+  const pendingConnection = changedEndpoint || keyDirty || !connectionSaved;
+  const catalog = useModelCatalog(!loading && enableAiFeatures && !pendingConnection, selectedAiModel);
   const [statusNotices, setStatusNotices] = useState([]);
   const [aiOptionsVisibilityState, setAiOptionsVisibilityState] = useState('closed');
   const [confirmState, setConfirmState] = useState({
@@ -203,10 +205,9 @@ export function OptionsApp() {
   });
 
   const promptDebounceRef = useRef(null);
-  const apiKeyDebounceRef = useRef(null);
+  const originalConnection = useRef({});
   const statusNoticeIdRef = useRef(0);
   const statusNoticeTimersRef = useRef(new Map());
-  const skipInitialApiKeySaveRef = useRef(true);
   const poofAudioRef = useRef(null);
   const aiOptionsCloseTimerRef = useRef(null);
   const aiOptionsOpenFrameRef = useRef(null);
@@ -328,14 +329,23 @@ export function OptionsApp() {
         return;
       }
 
-      const endpointValue = String(customApiEndpoint || '').trim();
+      let endpointValue = String(customApiEndpoint || '').trim();
       const usingDefaultEndpoint = !endpointValue;
       let endpointOrigin = '';
       try {
-        endpointOrigin = new URL(normalizeResponsesUrl(endpointValue || DEFAULT_OPENAI_API_BASE_URL)).origin;
+        if (endpointValue) endpointValue = normalizeApiBase(endpointValue);
+        endpointOrigin = new URL(normalizeApiBase(endpointValue)).origin;
       } catch {
         setAttentionState((prev) => ({ ...prev, endpoint: true }));
-        showStatus('Invalid custom OpenAI API Base URL. Enter a valid URL or leave it blank to use the default.', 'error');
+        showStatus('Invalid custom OpenAI API Base URL. Use HTTPS without credentials, query parameters or fragments. HTTP is allowed on loopback.', 'error');
+        return;
+      }
+
+      const base = normalizeApiBase(endpointValue);
+      const key = openaiApiKey.trim();
+      if (key && !keyDirty && originalConnection.current.endpoint !== base) {
+        showStatus('Endpoint changed. Re-enter the API key for this endpoint before saving.', 'error');
+        setAttentionState(prev => ({ ...prev, apiKey: true }));
         return;
       }
 
@@ -364,7 +374,16 @@ export function OptionsApp() {
       }, 'settings');
       if (!saved) return;
 
-      const missingApiKey = enableAiFeatures && !String(openaiApiKey || '').trim();
+      const savedKey = await persistLocal({
+        openaiApiKey: key,
+        openaiKeyEndpoint: key ? base : '',
+      }, 'API connection');
+      if (!savedKey) return;
+      if (originalConnection.current.legacy) await persistSync({ openaiApiKey: '' }, 'legacy key cleanup');
+      originalConnection.current = { endpoint: base };
+      setKeyDirty(false);
+      setConnectionSaved(!!key);
+      const missingApiKey = enableAiFeatures && !key;
       const postSaveNotices = [];
       const shouldWarnDefaultEndpoint = enableAiFeatures && usingDefaultEndpoint && !defaultEndpointWarningShown;
       if (shouldWarnDefaultEndpoint) {
@@ -438,21 +457,13 @@ export function OptionsApp() {
 
   useEffect(() => {
     const unsubscribe = subscribeStorageChanges((changes, area) => {
+      if (area === 'local' && changes.selectedAiModel) setSelectedAiModel(changes.selectedAiModel.newValue || DEFAULT_AI_MODEL);
       if (area !== 'sync') return;
       if (changes.darkMode) {
         setDarkMode(!!changes.darkMode.newValue);
       }
       if (changes.syncThemeToConfluencePage) {
         setSyncThemeToConfluencePage(changes.syncThemeToConfluencePage.newValue !== false);
-      }
-      if (changes.selectedAiModel) {
-        const requestedModel = retiredModelFallbacks[changes.selectedAiModel.newValue]
-          || changes.selectedAiModel.newValue
-          || DEFAULT_AI_MODEL;
-        setSelectedAiModel(requestedModel);
-        if (changes.selectedAiModel.newValue && requestedModel !== changes.selectedAiModel.newValue) {
-          void persistSync({ selectedAiModel: requestedModel }, 'AI model');
-        }
       }
     });
 
@@ -476,7 +487,7 @@ export function OptionsApp() {
         'reasoningEffort',
         'useHighReasoningEffort',
       ]);
-      const localData = await getLocal(['customUserPrompt', 'openaiApiKey', 'defaultEndpointWarningShown']);
+      const localData = await getLocal(['customUserPrompt', 'openaiApiKey', 'openaiKeyEndpoint', 'selectedAiModel', 'defaultEndpointWarningShown']);
       const merged = { ...syncData, ...localData };
       const syncApiKey = typeof syncData.openaiApiKey === 'string' ? syncData.openaiApiKey.trim() : '';
       const localApiKey = typeof localData.openaiApiKey === 'string' ? localData.openaiApiKey.trim() : '';
@@ -510,6 +521,14 @@ export function OptionsApp() {
       if (!aiEnabled && merged.floatingPrimaryAction !== 'search') {
         void persistSync({ floatingPrimaryAction: 'search' }, 'floating primary action');
       }
+      let base;
+      try {
+        base = normalizeApiBase(merged.customApiEndpoint);
+      } catch {
+        base = '';
+      }
+      originalConnection.current = { endpoint: localData.openaiKeyEndpoint || base, legacy: !!syncApiKey };
+      setConnectionSaved(!!localApiKey && !!base && localData.openaiKeyEndpoint === base);
       setOpenaiApiKey(effectiveApiKey);
       setCustomApiEndpoint(merged.customApiEndpoint || '');
       setCustomUserPrompt(merged.customUserPrompt || '');
@@ -519,11 +538,7 @@ export function OptionsApp() {
       }
       setReasoningEffort(normalizeReasoningEffort(merged.reasoningEffort, merged.useHighReasoningEffort === true));
 
-      const requestedModel = retiredModelFallbacks[merged.selectedAiModel] || merged.selectedAiModel || DEFAULT_AI_MODEL;
-      setSelectedAiModel(requestedModel);
-      if (merged.selectedAiModel && requestedModel !== merged.selectedAiModel) {
-        void persistSync({ selectedAiModel: requestedModel }, 'AI model');
-      }
+      setSelectedAiModel(merged.selectedAiModel || DEFAULT_AI_MODEL);
 
       const domains = Array.isArray(merged.domainSettings) && merged.domainSettings.length > 0
         ? merged.domainSettings
@@ -597,7 +612,6 @@ export function OptionsApp() {
 
   useEffect(() => () => {
     if (promptDebounceRef.current) clearTimeout(promptDebounceRef.current);
-    if (apiKeyDebounceRef.current) clearTimeout(apiKeyDebounceRef.current);
     if (aiOptionsOpenFrameRef.current) cancelAnimationFrame(aiOptionsOpenFrameRef.current);
     if (aiOptionsCloseTimerRef.current) clearTimeout(aiOptionsCloseTimerRef.current);
     clearStatusNotices(false);
@@ -671,9 +685,8 @@ export function OptionsApp() {
   };
 
   const onModelChange = (next) => {
-    markSettingsChanged();
     setSelectedAiModel(next);
-    void persistSync({ selectedAiModel: next }, 'AI model');
+    void persistLocal({ selectedAiModel: next }, 'AI model');
   };
 
   const onReasoningEffortChange = (next) => {
@@ -689,90 +702,26 @@ export function OptionsApp() {
   const onApiKeyChange = (next) => {
     markSettingsChanged();
     setOpenaiApiKey(next);
-    setApiKeyTestResult('');
+    setKeyDirty(true);
     setAttentionState((prev) => ({ ...prev, apiKey: false }));
   };
 
   const onCustomEndpointChange = (next) => {
     markSettingsChanged();
     setCustomApiEndpoint(next);
-    setApiKeyTestResult('');
     setAttentionState((prev) => ({ ...prev, endpoint: false }));
   };
 
-  const onTestApiKey = async () => {
-    if (testingApiKey) return;
-
-    const apiKey = String(openaiApiKey || '').trim();
-    if (!apiKey) {
-      setApiKeyTestResult('error');
-      setAttentionState((prev) => ({ ...prev, apiKey: true }));
-      showStatus('OpenAI API Key is empty. Add your key before running a test.', 'error');
-      return;
-    }
-
-    const baseApiUrl = String(customApiEndpoint || '').trim() || DEFAULT_OPENAI_API_BASE_URL;
-    try {
-      // Validate early to avoid unnecessary runtime messaging for malformed URLs.
-      // normalizeResponsesUrl appends /responses as needed.
-      // eslint-disable-next-line no-new
-      new URL(normalizeResponsesUrl(baseApiUrl));
-    } catch {
-      setApiKeyTestResult('error');
-      setAttentionState((prev) => ({ ...prev, endpoint: true }));
-      showStatus('Invalid custom OpenAI API Base URL. Fix it before testing the API key.', 'error');
-      return;
-    }
-
-    const api = getChrome();
-    if (!api?.runtime?.sendMessage) {
-      setApiKeyTestResult('error');
-      showStatus('Runtime messaging API is unavailable. Reload the extension and try again.', 'error');
-      return;
-    }
-
-    setApiKeyTestResult('');
-    setTestingApiKey(true);
-
-    try {
-      const result = await new Promise((resolve) => {
-        api.runtime.sendMessage(
-          {
-            action: 'validateOpenAiApiKey',
-            apiKey,
-            apiUrl: baseApiUrl,
-          },
-          (response) => {
-            const runtimeError = api.runtime?.lastError?.message || '';
-            if (runtimeError) {
-              resolve({ ok: false, valid: false, error: runtimeError });
-              return;
-            }
-            resolve({
-              ok: response?.ok !== false,
-              valid: response?.valid === true,
-              error: response?.error || '',
-            });
-          },
-        );
-      });
-
-      if (!result.ok) {
-        setApiKeyTestResult('error');
-        showStatus(`API key test failed: ${result.error || 'Unknown error'}`, 'error');
-        return;
-      }
-
-      if (result.valid) {
-        setApiKeyTestResult('success');
-        showStatus('OpenAI API key is valid for the currently configured endpoint.', 'success');
-        return;
-      }
-
-      setApiKeyTestResult('error');
-      showStatus(`OpenAI API key appears invalid: ${result.error || 'Authentication failed.'}`, 'error');
-    } finally {
-      setTestingApiKey(false);
+  const onTestModel = async () => {
+    if (testingModel || pendingConnection) return;
+    setTestingModel(true);
+    const result = await modelRequest({ action: 'testAiModel', model: selectedAiModel, effort: reasoningEffort });
+    setTestingModel(false);
+    if (result.ok) showStatus(selectedAiModel + ' returned a text response.');
+    else if (result.needsSetup) showStatus('Save your API connection and grant endpoint access first.', 'error');
+    else {
+      const detail = result.status ? ' (HTTP ' + result.status + ')' : '';
+      showStatus('Model test failed for ' + selectedAiModel + detail + '. Check the model, key and reasoning effort.', 'error');
     }
   };
 
@@ -793,22 +742,6 @@ export function OptionsApp() {
     void persistSync({ resultsPerRequest: parsed }, 'results per batch');
   };
 
-  useEffect(() => {
-    if (loading) return undefined;
-    if (skipInitialApiKeySaveRef.current) {
-      skipInitialApiKeySaveRef.current = false;
-      return undefined;
-    }
-
-    if (apiKeyDebounceRef.current) clearTimeout(apiKeyDebounceRef.current);
-    apiKeyDebounceRef.current = setTimeout(() => {
-      void persistLocal({ openaiApiKey: openaiApiKey.trim() }, 'OpenAI API key');
-    }, STORAGE_WRITE_DEBOUNCE_MS);
-
-    return () => {
-      if (apiKeyDebounceRef.current) clearTimeout(apiKeyDebounceRef.current);
-    };
-  }, [openaiApiKey, loading]);
 
   const clearAllSummariesAndConversations = async () => {
     try {
@@ -856,23 +789,6 @@ export function OptionsApp() {
   const requiresInitialDomain = normalizeDomainListForSave(domainSettings).normalized.length === 0;
   const saveButtonNeedsAttention = hasPendingSettingsChanges || hasUnsavedDomainChanges || hasUnsavedEndpointChanges || requiresInitialDomain;
   const saveButtonClass = `btn floating-save-btn ${saveButtonNeedsAttention ? 'attention' : ''}`.trim();
-  const apiKeyTestButtonClass = [
-    'btn',
-    'secondary',
-    'inline-action-btn',
-    apiKeyTestResult ? `inline-action-btn--${apiKeyTestResult}` : '',
-    (!testingApiKey && apiKeyTestResult) ? 'inline-action-btn--symbol' : '',
-  ].filter(Boolean).join(' ');
-  const apiKeyTestButtonText = testingApiKey
-    ? 'Testing...'
-    : (apiKeyTestResult === 'success' ? '✓' : (apiKeyTestResult === 'error' ? '✕' : 'Test'));
-  const apiKeyTestButtonTitle = testingApiKey
-    ? 'Testing current API key against current endpoint'
-    : (apiKeyTestResult === 'success'
-      ? 'API key is valid for the current endpoint'
-      : (apiKeyTestResult === 'error'
-        ? 'API key validation failed for the current key/endpoint'
-        : 'Test current API key with current endpoint'));
   const extensionVersion = getChrome()?.runtime?.getManifest?.()?.version || 'unknown';
   const aiOptionsMounted = aiOptionsVisibilityState !== 'closed';
   const aiOptionsExpanded = aiOptionsVisibilityState === 'open';
@@ -942,6 +858,7 @@ export function OptionsApp() {
               <li>Enable <span class="quickstart-option-tag">AI Options</span> and add your <span class="quickstart-option-tag">OpenAI API Key</span> to enable summaries and follow-up Q&amp;A.</li>
               <li><span class="quickstart-option-tag">Custom OpenAI API Base URL</span> is optional. If left empty, the default OpenAI endpoint will be used.</li>
               <li>When you click <span class="quickstart-option-tag">Save Settings</span>, the browser will request endpoint permissions required for API calls.</li>
+              <li>Open <span class="quickstart-option-tag">AI Model</span> to choose a model or enter a custom ID. Use <span class="quickstart-option-tag">Test model</span> to verify access.</li>
               <li>You can set <span class="quickstart-option-tag">Floating Primary Button</span> to either Search or Summarize &amp; Chat.</li>
             </ul>
           </div>
@@ -1016,30 +933,16 @@ export function OptionsApp() {
                       OpenAI API Key
                       <span class="meta-chip required">Required</span>
                     </label>
-                    <p class="setting-desc">Stored locally in extension local storage (not synced). If this is blank, AI functionality will not be available.</p>
+                    <p class="setting-desc">Save Settings pairs this key with the endpoint on this device. Re-enter the key when switching endpoints.</p>
                   </div>
-                  <div class="field-with-action-stack">
-                    <div class="field-with-action">
-                      <input
-                        id="api-key"
-                        type="password"
-                        value={openaiApiKey}
-                        onInput={(e) => onApiKeyChange(e.currentTarget.value)}
-                        placeholder="Paste your API key"
-                      />
-                      <button
-                        type="button"
-                        class={apiKeyTestButtonClass}
-                        onClick={onTestApiKey}
-                        disabled={testingApiKey}
-                        title={apiKeyTestButtonTitle}
-                        aria-label={apiKeyTestButtonTitle}
-                      >
-                        {apiKeyTestButtonText}
-                      </button>
-                    </div>
-                    <p class="field-hint">Test checks the current API key against the current endpoint URL.</p>
-                  </div>
+                  <input
+                    id="api-key"
+                    type="password"
+                    autoComplete="off"
+                    value={openaiApiKey}
+                    onInput={(e) => onApiKeyChange(e.currentTarget.value)}
+                    placeholder="Paste your API key"
+                  />
                 </div>
 
                 <div class={`setting-row stacked ${attentionState.endpoint ? 'needs-attention' : ''}`.trim()}>
@@ -1063,19 +966,34 @@ export function OptionsApp() {
                 <div class="setting-row stacked">
                   <div>
                     <label class="setting-label" htmlFor="ai-model">AI Model</label>
-                    <p class="setting-desc">Model used for summaries and follow-up Q&A.</p>
+                    <p class="setting-desc">Choose a model or enter its ID for summaries and follow-up Q&amp;A. Selections are saved on this device.</p>
+                    {catalog.selectedWarning && <p class="model-warning" role="alert">{catalog.selectedWarning}</p>}
                   </div>
                   <CustomSelect
-                    id="ai-model"
+                    allowCustom id="ai-model"
                     ariaLabel="AI model"
                     value={selectedAiModel}
-                    options={AI_MODEL_OPTIONS}
+                    options={catalog.options}
                     onChange={onModelChange}
                     className="options-model-select"
                     triggerClassName="options-model-select-trigger"
                     panelClassName="options-model-select-panel"
                     optionClassName="options-model-select-option"
                   />
+                  <div class="model-actions">
+                    <button type="button" class="btn secondary" id="refresh-models"
+                      disabled={pendingConnection || catalog.loading} onClick={() => catalog.refresh(true)}>
+                      {catalog.loading ? 'Refreshing…' : 'Refresh models'}
+                    </button>
+                    <button type="button" class="btn secondary" id="test-model"
+                      disabled={pendingConnection || testingModel} onClick={onTestModel}>
+                      {testingModel ? 'Testing…' : 'Test model'}
+                    </button>
+                  </div>
+                  <p class="field-hint" role="status">
+                    {pendingConnection ? 'Save your key and endpoint to enable discovery and testing.' : catalog.status}
+                  </p>
+                  <p class="field-hint model-note">Models refresh daily during use. Testing sends only “Reply with OK.” to the saved endpoint and may incur usage charges.</p>
                 </div>
 
                 <div class="setting-row stacked">

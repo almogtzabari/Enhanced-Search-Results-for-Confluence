@@ -22,7 +22,9 @@ const firefoxGeckoId = process.env.FIREFOX_GECKO_ID || 'enhancedconfluence@gmail
 const firefoxStrictMinVersion = process.env.FIREFOX_STRICT_MIN_VERSION || '102.0';
 
 const runtimePathsToCopy = [
-  'assets',
+  'assets/icons',
+  'assets/sounds',
+  'assets/logo.png',
   'background',
   'extension',
 ];

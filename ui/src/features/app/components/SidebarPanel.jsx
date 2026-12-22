@@ -257,7 +257,7 @@ export function SidebarPanel({
         <h3>AI</h3>
         <div class="field">
           <CustomSelect
-            id="ai-model-sidebar"
+            allowCustom id="ai-model-sidebar"
             ariaLabel="AI model"
             value={selectedAiModel}
             options={aiModelOptions}

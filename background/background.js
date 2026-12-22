@@ -398,6 +398,7 @@ function performOpenAIRequest({ apiKey, apiUrl, model, messages, reasoningEffort
             const payload = buildResponsesPayload({ model, messages, reasoningEffort });
 
             const res = await fetch(apiUrl, {
+                redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer',
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -417,13 +418,6 @@ function performOpenAIRequest({ apiKey, apiUrl, model, messages, reasoningEffort
             sendResponse({ success: false, error: err.message });
         }
     })();
-}
-
-function normalizeResponsesUrl(apiUrl) {
-    const fallback = 'https://api.openai.com/v1';
-    let sanitizedBase = String(apiUrl || fallback).trim().replace(/\/+$/, '');
-    if (!sanitizedBase) sanitizedBase = fallback;
-    return /\/responses$/i.test(sanitizedBase) ? sanitizedBase : `${sanitizedBase}/responses`;
 }
 
 function ensureOriginPermission(origin, { requestIfMissing = true } = {}) {
@@ -487,84 +481,150 @@ function ensureOriginPermission(origin, { requestIfMissing = true } = {}) {
     });
 }
 
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-    if (request?.action !== 'validateOpenAiApiKey') return;
+// Model discovery and tests are extension-only operations. Neither accepts a URL,
+// credential, page content or prompt from the requesting document.
+const catalogRequests = new Map();
+const catalogMaxAge = 24 * 60 * 60 * 1000;
+const retryDelay = 5 * 60 * 1000;
 
-    const apiKey = String(request?.apiKey || '').trim();
-    const inputApiUrl = String(request?.apiUrl || '').trim() || 'https://api.openai.com/v1';
-    if (!apiKey) {
-        sendResponse({ ok: false, valid: false, error: 'OpenAI API key is required' });
-        return false;
-    }
-
-    let responsesUrl = '';
-    let origin = '';
-    try {
-        responsesUrl = normalizeResponsesUrl(inputApiUrl);
-        origin = new URL(responsesUrl).origin;
-    } catch {
-        sendResponse({ ok: false, valid: false, error: 'Invalid API URL' });
-        return false;
-    }
-
-    ensureOriginPermission(origin, { requestIfMissing: true }).then(async (permission) => {
-        if (!permission.granted) {
-            sendResponse({
-                ok: false,
-                valid: false,
-                error: permission.error || 'Permission denied for OpenAI endpoint'
-            });
-            return;
-        }
-
-        try {
-            const res = await fetch(responsesUrl, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${apiKey}`
-                },
-                body: '{}'
-            });
-
-            if (res.status === 401 || res.status === 403) {
-                sendResponse({
-                    ok: true,
-                    valid: false,
-                    error: 'Authentication failed for the provided API key.'
-                });
-                return;
-            }
-
-            if (res.ok || res.status === 400 || res.status === 422) {
-                sendResponse({ ok: true, valid: true, error: '' });
-                return;
-            }
-
-            if (res.status === 404 || res.status === 405) {
-                sendResponse({
-                    ok: true,
-                    valid: false,
-                    error: 'Endpoint does not appear to support the Responses API.'
-                });
-                return;
-            }
-
-            const text = await res.text();
-            sendResponse({
-                ok: true,
-                valid: false,
-                error: `HTTP ${res.status}: ${text || 'Unexpected error from endpoint'}`
-            });
-        } catch (err) {
-            sendResponse({
-                ok: false,
-                valid: false,
-                error: err?.message || 'Failed to validate OpenAI API key'
-            });
-        }
+function readSettings(area, keys) {
+    return new Promise((resolve, reject) => {
+        chrome.storage[area].get(keys, (data) => {
+            if (chrome.runtime.lastError) reject(new Error('Storage unavailable'));
+            else resolve(data);
+        });
     });
+}
 
+async function savedConnection() {
+    const [local, sync] = await Promise.all([
+        readSettings('local', ['openaiApiKey', 'openaiKeyEndpoint']),
+        readSettings('sync', ['customApiEndpoint', 'enableAiFeatures', 'enableSummaries', 'enableFloatingSummarize']),
+    ]);
+    const enabled = sync.enableAiFeatures ?? (sync.enableSummaries || sync.enableFloatingSummarize);
+    const base = sync.customApiEndpoint || 'https://api.openai.com/v1';
+    const key = local.openaiApiKey?.trim();
+    if (!enabled || !key || local.openaiKeyEndpoint !== base) return null;
+    const url = new URL(base);
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if (url.username || url.password || url.search || url.hash
+        || (url.protocol !== 'https:' && !(loopback && url.protocol === 'http:'))) return null;
+    const permission = await ensureOriginPermission(url.origin, { requestIfMissing: false });
+    return permission.granted ? { base, key } : null;
+}
+
+async function fetchModelData(connection, path, signal, body) {
+    const headers = { Authorization: 'Bearer ' + connection.key };
+    if (body) headers['Content-Type'] = 'application/json';
+    const response = await fetch(connection.base + path, {
+        method: body ? 'POST' : 'GET',
+        headers,
+        body: body ? JSON.stringify(body) : undefined,
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        redirect: 'error',
+        cache: 'no-store',
+        signal,
+    });
+    if (!response.ok) {
+        const failure = new Error('Request failed');
+        failure.status = response.status;
+        throw failure;
+    }
+    return response.json();
+}
+
+function validModelId(id) {
+    return typeof id === 'string' && /^[\w][\w.:/-]{0,199}$/.test(id) && !/^sk-/i.test(id);
+}
+
+async function listModels(connection, signal) {
+    const models = new Map();
+    let path = '/models';
+    for (let page = 0; page < 20; page += 1) {
+        const result = await fetchModelData(connection, path, signal);
+        if (!Array.isArray(result?.data)) throw new Error('Bad catalog');
+        for (const item of result.data) {
+            if (!validModelId(item?.id)) continue;
+            const shutdown = /^\d{4}-\d{2}-\d{2}$/.test(item.shutdown_date) ? item.shutdown_date : null;
+            models.set(item.id, { id: item.id, shutdown });
+            if (models.size > 10000) throw new Error('Catalog too large');
+        }
+        if (!result.has_more) {
+            if (!models.size) throw new Error('Empty catalog');
+            return Array.from(models.values());
+        }
+        if (!result.last_id || !models.has(result.last_id)) throw new Error('Missing cursor');
+        path = '/models?after=' + encodeURIComponent(result.last_id);
+    }
+    throw new Error('Incomplete catalog');
+}
+
+async function readCatalog(connection, cacheKey, force) {
+    const cached = (await readSettings('local', [cacheKey]))[cacheKey];
+    const age = Date.now() - cached?.checked;
+    const previous = Array.isArray(cached?.models) ? cached.models : [];
+    if (!force && age >= 0 && age < (cached?.failed ? retryDelay : catalogMaxAge)) {
+        return { ...cached, models: previous };
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    let entry;
+    try {
+        const models = await listModels(connection, controller.signal);
+        entry = { models, checked: Date.now(), failed: false };
+    } catch (error) {
+        entry = { models: previous, checked: Date.now(), failed: true, status: error.status || 0 };
+    } finally {
+        clearTimeout(timer);
+    }
+    await new Promise((resolve) => chrome.storage.local.set({ [cacheKey]: entry }, () => {
+        // A full storage area must not discard live results.
+        if (chrome.runtime.lastError) entry.temporary = true;
+        resolve();
+    }));
+    return entry;
+}
+
+async function modelCatalog(connection, force) {
+    const input = new TextEncoder().encode(connection.base + '\n' + connection.key);
+    const digest = await crypto.subtle.digest('SHA-256', input);
+    const key = 'modelCatalog:' + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+    if (!catalogRequests.has(key)) {
+        const task = readCatalog(connection, key, force).finally(() => catalogRequests.delete(key));
+        catalogRequests.set(key, task);
+    }
+    return catalogRequests.get(key);
+}
+
+async function testModel(connection, model, effort) {
+    if (!validModelId(model)) return { ok: false };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45000);
+    try {
+        const payload = { model, input: 'Reply with OK.', store: false };
+        if (['low', 'medium', 'high'].includes(effort)) payload.reasoning = { effort };
+        const result = await fetchModelData(connection, '/responses', controller.signal, payload);
+        const hasText = (value) => typeof value === 'string' && value.trim().length > 0;
+        const output = hasText(result?.output_text) || result?.output?.some(item =>
+            item.content?.some(part => part.type === 'output_text' && hasText(part.text)));
+        return { ok: !!output && !result.error && (!result.status || result.status === 'completed') };
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    if (!['getModelCatalog', 'testAiModel'].includes(request?.action)) return;
+    const page = sender.url?.split(/[?#]/)[0];
+    const options = page === chrome.runtime.getURL('options/options.html');
+    if (!options && (request.action === 'testAiModel' || page !== chrome.runtime.getURL('views/index.html'))) return;
+    savedConnection().then((connection) => {
+        if (!connection) return { needsSetup: true };
+        if (request.action === 'testAiModel') return testModel(connection, request.model, request.effort);
+        return modelCatalog(connection, options && request.force === true);
+    }).then(sendResponse, (error) => sendResponse({ failed: true, status: error.status || 0 }));
     return true;
 });
 
@@ -671,6 +731,7 @@ chrome.runtime.onConnect.addListener((port) => {
             try {
                 const payload = buildResponsesPayload({ model, messages, reasoningEffort });
                 const res = await fetch(apiUrl, {
+                    redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer',
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',

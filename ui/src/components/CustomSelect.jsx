@@ -1,3 +1,5 @@
+import { isModelId } from '../services/modelCatalog.js';
+import './customModel.css';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 
 let customSelectSeed = 0;
@@ -18,10 +20,12 @@ export function CustomSelect({
   panelClassName = '',
   optionClassName = '',
   disabled = false,
+  allowCustom = false,
 }) {
   const rootRef = useRef(null);
   const triggerRef = useRef(null);
   const [open, setOpen] = useState(false);
+  const [custom, setCustom] = useState('');
   const [activeIndex, setActiveIndex] = useState(-1);
   const instanceIdRef = useRef(id || nextId());
 
@@ -36,7 +40,24 @@ export function CustomSelect({
   const panelId = `${instanceIdRef.current}-listbox`;
   const triggerId = id || `${instanceIdRef.current}-trigger`;
 
-  const close = () => setOpen(false);
+  const close = () => {
+    setOpen(false);
+    setCustom('');
+  };
+
+  const applyCustom = () => {
+    const id = custom.trim();
+    if (!isModelId(id)) return;
+    onChange?.(id);
+    close();
+    triggerRef.current?.focus();
+  };
+
+  useEffect(() => {
+    if (open && activeIndex >= 0 && document.activeElement === triggerRef.current) {
+      rootRef.current?.querySelector('.custom-select-option.is-active')?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [activeIndex, open]);
 
   const openWithIndex = (index) => {
     if (disabled || normalizedOptions.length === 0) return;
@@ -68,7 +89,7 @@ export function CustomSelect({
         triggerRef.current?.focus();
         return;
       }
-      if (event.key === 'Tab') {
+      if (event.key === 'Tab' && !allowCustom) {
         close();
       }
     };
@@ -82,7 +103,7 @@ export function CustomSelect({
       document.removeEventListener('touchstart', onDocumentMouseDown);
       document.removeEventListener('keydown', onDocumentKeyDown);
     };
-  }, [open]);
+  }, [open, allowCustom]);
 
   const handleTriggerClick = () => {
     if (open) {
@@ -143,6 +164,9 @@ export function CustomSelect({
   return (
     <div
       ref={rootRef}
+      onFocusOut={(event) => {
+        if (allowCustom && event.relatedTarget && !rootRef.current?.contains(event.relatedTarget)) close();
+      }}
       class={`custom-select ${open ? 'is-open' : ''} ${disabled ? 'is-disabled' : ''} ${className}`.trim()}
     >
       <button
@@ -154,6 +178,7 @@ export function CustomSelect({
         aria-haspopup="listbox"
         aria-expanded={open ? 'true' : 'false'}
         aria-controls={panelId}
+        title={allowCustom ? selectedLabel : undefined}
         data-value={selectedValue}
         onClick={handleTriggerClick}
         onKeyDown={handleTriggerKeyDown}
@@ -163,26 +188,58 @@ export function CustomSelect({
         <span class="custom-select-trigger-caret" aria-hidden="true" />
       </button>
       {open && (
-        <div id={panelId} class={`custom-select-panel ${panelClassName}`.trim()} role="listbox" aria-labelledby={triggerId}>
-          {normalizedOptions.map((opt, idx) => {
-            const isSelected = opt.value === value;
-            const isActive = idx === activeIndex;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                role="option"
-                aria-selected={isSelected ? 'true' : 'false'}
-                class={`custom-select-option ${isSelected ? 'is-selected' : ''} ${isActive ? 'is-active' : ''} ${optionClassName}`.trim()}
-                data-value={opt.value}
-                onMouseEnter={() => setActiveIndex(idx)}
-                onClick={() => commitIndex(idx)}
-              >
-                <span class="custom-select-option-label">{opt.label || opt.value}</span>
-                <span class="custom-select-option-mark" aria-hidden="true">{isSelected ? '✓' : ''}</span>
-              </button>
-            );
-          })}
+        <div class={`custom-select-panel ${panelClassName}`.trim()}>
+          {allowCustom && (
+            <div class="custom-model-entry">
+              <input
+                aria-label="Custom model ID"
+                aria-invalid={custom && !isModelId(custom.trim()) ? 'true' : undefined}
+                placeholder="Custom model ID"
+                value={custom}
+                maxLength={200}
+                autoComplete="off"
+                spellcheck={false}
+                onInput={event => setCustom(event.currentTarget.value)}
+                onKeyDown={event => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    applyCustom();
+                  }
+                }}
+              />
+              <button type="button" onClick={applyCustom} disabled={!isModelId(custom.trim())}>Use</button>
+            </div>
+          )}
+          {allowCustom && custom && !isModelId(custom.trim()) && (
+            <div class="model-id-hint" role="alert">Enter a model ID without spaces or credentials.</div>
+          )}
+          <div id={panelId} role="listbox" aria-labelledby={triggerId}>
+            {normalizedOptions.map((opt, idx) => {
+              const isSelected = opt.value === value;
+              const isActive = idx === activeIndex;
+              return (
+                <div key={opt.value} role="presentation">
+                  {opt.group && normalizedOptions[idx - 1]?.group !== opt.group && (
+                    <div class="model-group-title" role="presentation">{opt.group}</div>
+                  )}
+                  <button
+                    title={opt.group ? opt.label : undefined}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected ? 'true' : 'false'}
+                    class={`custom-select-option ${isSelected ? 'is-selected' : ''} ${isActive ? 'is-active' : ''} ${optionClassName}`.trim()}
+                    data-value={opt.value}
+                    onMouseEnter={() => setActiveIndex(idx)}
+                    onClick={() => commitIndex(idx)}
+                  >
+                    <span class="custom-select-option-label">{opt.label || opt.value}</span>
+                    <span class="custom-select-option-mark" aria-hidden="true">{isSelected ? '✓' : ''}</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

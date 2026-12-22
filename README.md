@@ -89,12 +89,13 @@ npm run build:dist:checked
 1. **Configure the Extension**:
    - Click the extension icon → **Options**
    - Add one or more Confluence domains
-   - Click **Save Domain Settings** and approve the browser permission prompt for those domains
+   - Click **Save Settings** and approve the browser permission prompt for those domains
    - To enable AI-powered features:
      - Paste your **OpenAI API key** in the relevant field
      - (Optional) Provide a custom API endpoint if you're using a proxy or self-hosted service  
        Default base URL: `https://api.openai.com/v1` (the extension appends `/responses`)
-     - On first AI use, approve the endpoint-domain permission prompt if requested
+     - Click **Save Settings** and approve the permission request for your endpoint. When upgrading from a version older than 2.1, review the key and URL and save once on each device to enable automatic discovery.
+     - Choose **AI Model** and use **Test model** to confirm that the selected model can return text.
 
      <img src="assets/images/settings.png" alt="Settings Page" style="max-width: 800px; width: 100%;">
 
@@ -121,8 +122,16 @@ Add one or more Confluence domains via the Options page (for example, `confluenc
 
 - Domain entries use optional host permissions. The browser prompts you when saving domains.
 - AI requests use an endpoint-origin permission (`https://.../*`) for the configured OpenAI-compatible API base URL.
-  - In both Chrome and Firefox, grant this from **Options → AI Options → Grant Endpoint Permission** (especially after changing the endpoint URL).
-  - Firefox enforces stricter user-gesture rules for permission requests, so granting from the Options button is the reliable path.
+  - Use **Options → Save Settings** in Chrome and Firefox to grant access. Use an HTTPS base URL without credentials, query parameters or fragments. HTTP is supported for loopback testing.
+  - Changing the endpoint requires re-entering the key. Check your provider before sending any private content.
+
+### Model discovery
+
+The picker in Options, search results and both summary dialogs offers recommended GPT-6 models, additional text candidates and older models. You can also enter a custom ID and press **Use**. Model selection is saved on this device. Existing preferences are respected, including a saved model missing from the provider's list.
+
+With AI enabled and your connection saved, the extension requests `GET /models` from your configured API base during use. It refreshes the list after 24 hours or when you select **Refresh models**. Discovery sends no page text or prompts. It uses separate local caches for each base URL and key. On failure it uses the last known list or the bundled choices. It never switches to a different endpoint to discover models.
+
+Model names are filtered for likely text support. A listing alone cannot establish Responses API compatibility. **Test model** sends the selected model and reasoning setting with a short fixed request to `/responses`. It sends no page or chat content and can count toward usage. Scheduled shutdown dates appear when available. Choose a replacement yourself if your saved model is retired.
 
 ### Advanced Options
 
@@ -131,7 +140,7 @@ Add one or more Confluence domains via the Options page (for example, `confluenc
 - **Tooltips and Row Highlighting**: Enable/disable tree tooltips, table tooltips, and tree result-row highlighting.
 - **AI Feature Toggles**: Independently enable AI actions in enhanced results and floating summarize actions on Confluence pages.
 - **AI Settings**: Configure model, reasoning effort, API key, custom endpoint base URL, and custom summarization prompt.
-  - GPT-5.6 options include **Terra** for balanced everyday work, **Sol** as the flagship model, and **Luna** for the fastest responses.
+  - The built-in GPT-6 choices include **6 Luna**, **6.1 Terra**, **6.2 Sol**, and **6.3 Astra**. Access depends on your provider and account.
   - **GPT-5.6 Terra** is selected when no model preference has been saved. Existing saved model selections are preserved.
   - OpenAI API key is stored in extension local storage (not browser sync storage).
   - The extension appends `/responses` to the configured endpoint base URL.

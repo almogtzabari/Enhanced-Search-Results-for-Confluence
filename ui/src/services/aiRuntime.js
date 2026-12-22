@@ -144,7 +144,7 @@ export function sendOpenAIRequest({
 export async function getAiRuntimeSettings({ requireApiKey = false, requestEndpointPermission = false } = {}) {
   const [syncData, localData] = await Promise.all([
     getSync(['openaiApiKey', 'customApiEndpoint', 'selectedAiModel', 'reasoningEffort', 'useHighReasoningEffort']),
-    getLocal(['openaiApiKey']),
+    getLocal(['openaiApiKey', 'openaiKeyEndpoint', 'selectedAiModel']),
   ]);
   const localApiKey = typeof localData.openaiApiKey === 'string' ? localData.openaiApiKey.trim() : '';
   const legacySyncApiKey = typeof syncData.openaiApiKey === 'string' ? syncData.openaiApiKey.trim() : '';
@@ -152,7 +152,7 @@ export async function getAiRuntimeSettings({ requireApiKey = false, requestEndpo
   const settings = {
     apiKey: localApiKey || legacySyncApiKey,
     apiUrl: syncData.customApiEndpoint?.trim() || 'https://api.openai.com/v1',
-    model: syncData.selectedAiModel || DEFAULT_AI_MODEL,
+    model: localData.selectedAiModel || syncData.selectedAiModel || DEFAULT_AI_MODEL,
     reasoningEffort: resolveReasoningEffort(syncData.reasoningEffort, syncData.useHighReasoningEffort),
   };
 
@@ -167,13 +167,17 @@ export async function getAiRuntimeSettings({ requireApiKey = false, requestEndpo
     throw new Error('Invalid OpenAI API endpoint URL. Check extension options.');
   }
 
+  if (localData.openaiKeyEndpoint && localData.openaiKeyEndpoint !== settings.apiUrl) {
+    throw new Error('Endpoint changed. Save the matching key and endpoint in extension options.');
+  }
+
   const permissionResult = await ensureApiOriginPermission(
     endpointOrigin,
     { requestIfMissing: requestEndpointPermission },
   );
   if (!permissionResult.granted) {
     if (permissionResult.reason === 'missing_permission') {
-      throw new Error('OpenAI endpoint permission is missing. Open extension Options and click "Grant Endpoint Permission".');
+      throw new Error('OpenAI endpoint permission is missing. Open extension Options and click "Save Settings".');
     }
     throw new Error('Permission denied for the OpenAI endpoint domain. Please allow it and try again.');
   }

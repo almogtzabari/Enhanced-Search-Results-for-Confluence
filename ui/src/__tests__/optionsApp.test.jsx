@@ -101,13 +101,16 @@ describe('OptionsApp', () => {
     await flushMany();
 
     expect(view.container.textContent).toContain('GPT-5.6 Terra · Everyday');
-    expect(view.container.textContent).toContain('GPT-5.6 Sol · Flagship');
-    expect(view.container.textContent).toContain('GPT-5.6 Luna · Fastest');
+    expect(view.container.textContent).toContain('GPT-5.6 Sol');
+    expect(view.container.textContent).toContain('GPT-5.6 Luna');
+    for (const model of ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.3-astra']) {
+      expect(view.container.querySelector('[role="option"][data-value="' + model + '"]')).toBeTruthy();
+    }
 
     view.unmount();
   });
 
-  it('loads persisted settings, migrates API key, and normalizes retired model', async () => {
+  it('loads persisted settings, migrates API key, and warns without replacing the saved model', async () => {
     serviceMocks.getSync.mockResolvedValue({
       domainSettings: [{ domain: 'example.atlassian.net' }],
       darkMode: true,
@@ -115,7 +118,7 @@ describe('OptionsApp', () => {
       enableAiFeatures: true,
       enableSummaries: true,
       enableFloatingSummarize: true,
-      selectedAiModel: 'gpt-4o',
+      selectedAiModel: 'gpt-5',
       floatingPrimaryAction: 'summarize',
       useHighReasoningEffort: true,
       openaiApiKey: 'sync-api-key',
@@ -136,14 +139,14 @@ describe('OptionsApp', () => {
     const floatingPrimaryActionSelect = view.container.querySelector('#floating-primary-action');
     const domainInput = view.container.querySelector('input[placeholder="example.com"]');
 
-    expect(modelSelect?.getAttribute('data-value')).toBe(DEFAULT_AI_MODEL);
-    expect(modelSelect?.textContent).toContain('GPT-5.6 Terra · Everyday');
+    expect(modelSelect?.getAttribute('data-value')).toBe('gpt-5');
+    expect(view.container.textContent).toContain('Retired model');
     expect(reasoningSelect?.getAttribute('data-value')).toBe('high');
     expect(floatingPrimaryActionSelect?.getAttribute('data-value')).toBe('summarize');
     expect(domainInput?.value).toBe('example.atlassian.net');
 
     expect(serviceMocks.setLocal).toHaveBeenCalledWith({ openaiApiKey: 'sync-api-key' });
-    expect(serviceMocks.setSync).toHaveBeenCalledWith({ selectedAiModel: DEFAULT_AI_MODEL });
+    expect(serviceMocks.setSync).not.toHaveBeenCalledWith({ selectedAiModel: DEFAULT_AI_MODEL });
     expect(serviceMocks.setSync).toHaveBeenCalledWith({ openaiApiKey: '' });
 
     view.unmount();
@@ -335,129 +338,31 @@ describe('OptionsApp', () => {
     view.unmount();
   });
 
-  it('tests OpenAI API key against configured/default endpoint', async () => {
-    const runtimeSendMessage = vi.fn((_message, callback) => {
-      callback?.({ ok: true, valid: true });
-    });
-    serviceMocks.getChrome.mockReturnValue({
-      runtime: {
-        sendMessage: runtimeSendMessage,
-      },
-    });
-
+  it.each([true, false])('checks the selected model with a saved connection (success %s)', async (ok) => {
+    serviceMocks.getSync.mockResolvedValue({ enableAiFeatures: true, selectedAiModel: 'gpt-6-luna' });
+    serviceMocks.getLocal.mockResolvedValue({ openaiApiKey: 'fake', openaiKeyEndpoint: 'https://api.openai.com/v1' });
+    const sendMessage = vi.fn((msg, cb) => cb(msg.action === 'testAiModel' ? { ok } : { models: [] }));
+    vi.stubGlobal('chrome', { runtime: { sendMessage } });
     const view = mount();
-    await flushMany();
-
-    const aiToggle = view.container.querySelector('#enable-ai-features');
-    expect(aiToggle).toBeTruthy();
-    aiToggle.checked = true;
-    act(() => {
-      aiToggle.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-    await flushMany();
-
-    const apiKeyInput = view.container.querySelector('#api-key');
-    expect(apiKeyInput).toBeTruthy();
-    apiKeyInput.value = 'sk-test-key';
-    act(() => {
-      apiKeyInput.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await flushMany();
-
-    const testButton = view.container.querySelector('.inline-action-btn');
-    expect(testButton).toBeTruthy();
-    expect(testButton?.textContent).toBe('Test');
-    act(() => {
-      testButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-    await flushMany();
-
-    expect(runtimeSendMessage).toHaveBeenCalledWith(
-      {
-        action: 'validateOpenAiApiKey',
-        apiKey: 'sk-test-key',
-        apiUrl: 'https://api.openai.com/v1',
-      },
-      expect.any(Function),
-    );
-    expect(view.container.textContent).toContain('OpenAI API key is valid');
-    expect(testButton?.textContent).toBe('✓');
-    expect(testButton?.classList.contains('inline-action-btn--success')).toBe(true);
-
-    const endpointInput = view.container.querySelector('#custom-endpoint');
-    expect(endpointInput).toBeTruthy();
-    endpointInput.value = 'https://custom.openai.example/v1';
-    act(() => {
-      endpointInput.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await flushMany();
-
-    expect(testButton?.textContent).toBe('Test');
-    expect(testButton?.classList.contains('inline-action-btn--success')).toBe(false);
-    expect(testButton?.classList.contains('inline-action-btn--error')).toBe(false);
-
-    apiKeyInput.value = 'sk-test-key-updated';
-    act(() => {
-      apiKeyInput.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await flushMany();
-
-    expect(testButton?.textContent).toBe('Test');
-
-    view.unmount();
-  });
-
-  it('shows failed API key test state and resets on edits', async () => {
-    const runtimeSendMessage = vi.fn((_message, callback) => {
-      callback?.({ ok: true, valid: false, error: 'Invalid API key' });
-    });
-    serviceMocks.getChrome.mockReturnValue({
-      runtime: {
-        sendMessage: runtimeSendMessage,
-      },
-    });
-
-    const view = mount();
-    await flushMany();
-
-    const aiToggle = view.container.querySelector('#enable-ai-features');
-    expect(aiToggle).toBeTruthy();
-    aiToggle.checked = true;
-    act(() => {
-      aiToggle.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-    await flushMany();
-
-    const apiKeyInput = view.container.querySelector('#api-key');
-    expect(apiKeyInput).toBeTruthy();
-    apiKeyInput.value = 'sk-invalid-key';
-    act(() => {
-      apiKeyInput.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await flushMany();
-
-    const testButton = view.container.querySelector('.inline-action-btn');
-    expect(testButton).toBeTruthy();
-    act(() => {
-      testButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-    await flushMany();
-
-    expect(runtimeSendMessage).toHaveBeenCalled();
-    expect(view.container.textContent).toContain('OpenAI API key appears invalid');
-    expect(testButton?.textContent).toBe('✕');
-    expect(testButton?.classList.contains('inline-action-btn--error')).toBe(true);
-
-    apiKeyInput.value = 'sk-fixed-key';
-    act(() => {
-      apiKeyInput.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await flushMany();
-
-    expect(testButton?.textContent).toBe('Test');
-    expect(testButton?.classList.contains('inline-action-btn--error')).toBe(false);
-
-    view.unmount();
+    try {
+      await flushMany();
+      const button = view.container.querySelector('#test-model');
+      act(() => button.click());
+      await flushMany();
+      expect(sendMessage).toHaveBeenCalledWith(
+        { action: 'testAiModel', model: 'gpt-6-luna', effort: '' }, expect.any(Function),
+      );
+      expect(view.container.textContent).toContain(ok ? 'returned a text response' : 'Model test failed');
+      const key = view.container.querySelector('#api-key');
+      key.value = 'different';
+      act(() => key.dispatchEvent(new Event('input', { bubbles: true })));
+      await flushMany();
+      expect(button.disabled).toBe(true);
+      expect(view.container.querySelector('#refresh-models').disabled).toBe(true);
+    } finally {
+      view.unmount();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('persists floating primary action selection', async () => {

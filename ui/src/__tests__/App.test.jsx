@@ -10,6 +10,8 @@ const captured = vi.hoisted(() => ({
 
 const storageServiceMocks = vi.hoisted(() => ({
   getSync: vi.fn(),
+  getLocal: vi.fn(async () => ({})),
+  setLocal: vi.fn(async () => ({ ok: true })),
   setSync: vi.fn(),
   subscribeStorageChanges: vi.fn(),
   unsubscribe: vi.fn(),
@@ -23,6 +25,8 @@ const controllerMocks = vi.hoisted(() => ({
 
 vi.mock('../services/storage.js', () => ({
   getSync: storageServiceMocks.getSync,
+  getLocal: storageServiceMocks.getLocal,
+  setLocal: storageServiceMocks.setLocal,
   setSync: storageServiceMocks.setSync,
   subscribeStorageChanges: storageServiceMocks.subscribeStorageChanges,
 }));
@@ -326,7 +330,7 @@ describe('App', () => {
     expect(document.documentElement.classList.contains('modal-only-frame')).toBe(true);
     expect(document.documentElement.classList.contains('dark-mode')).toBe(false);
     expect(searchController.actions.setTreeTooltipData).toHaveBeenCalledWith(null);
-    expect(storageServiceMocks.setSync).toHaveBeenCalledWith({ selectedAiModel: 'gpt-5.6-terra' });
+    expect(storageServiceMocks.setSync).not.toHaveBeenCalledWith({ selectedAiModel: expect.anything() });
 
     const lastSearchCall = controllerMocks.useSearchResultsController.mock.calls.at(-1)[0];
     expect(lastSearchCall.resultsPerRequest).toBe(50);

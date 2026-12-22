@@ -1,14 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   AI_MODAL_THEME_MESSAGE,
-  AI_MODEL_OPTIONS,
   DEFAULT_AI_MODEL,
-  retiredModelFallbacks,
 } from './shared/constants.js';
 import { AiModal } from './components/AiModal.jsx';
 import { SavedSearchModal } from './components/SavedSearchModal.jsx';
 import { ConfirmDialog, NoticeDialog, SaveNameDialog } from './components/Dialogs.jsx';
-import { getSync, setSync, subscribeStorageChanges } from './services/storage.js';
+import { useModelCatalog } from './services/modelCatalog.js';
+import { getLocal, getSync, setLocal, setSync, subscribeStorageChanges } from './services/storage.js';
 import {
   AI_FONT_SIZE_STEP_PX,
   DEFAULT_TABLE_COL_WIDTHS,
@@ -227,16 +226,14 @@ export function App() {
       setShowTreeTooltips((data.showTreeTooltips ?? legacyTooltip) !== false);
       setShowTableTooltips((data.showTableTooltips ?? legacyTooltip) !== false);
 
-      const requestedModel = retiredModelFallbacks[data.selectedAiModel] || data.selectedAiModel || DEFAULT_AI_MODEL;
-      setSelectedAiModel(requestedModel);
-      if (data.selectedAiModel && requestedModel !== data.selectedAiModel) {
-        void setSync({ selectedAiModel: requestedModel });
-      }
+      const local = await getLocal(['selectedAiModel']);
+      setSelectedAiModel(local.selectedAiModel || data.selectedAiModel || DEFAULT_AI_MODEL);
     };
 
     loadSettings();
 
     const onStorage = (changes, area) => {
+      if (area === 'local' && changes.selectedAiModel) setSelectedAiModel(changes.selectedAiModel.newValue || DEFAULT_AI_MODEL);
       if (area !== 'sync') return;
       if (changes.darkMode) {
         currentDarkModePreference = !!changes.darkMode.newValue;
@@ -263,15 +260,6 @@ export function App() {
       }
       if (changes.showTreeTooltips) setShowTreeTooltips(changes.showTreeTooltips.newValue !== false);
       if (changes.showTableTooltips) setShowTableTooltips(changes.showTableTooltips.newValue !== false);
-      if (changes.selectedAiModel) {
-        const nextModel = retiredModelFallbacks[changes.selectedAiModel.newValue]
-          || changes.selectedAiModel.newValue
-          || DEFAULT_AI_MODEL;
-        setSelectedAiModel(nextModel);
-        if (nextModel !== changes.selectedAiModel.newValue) {
-          void setSync({ selectedAiModel: nextModel });
-        }
-      }
     };
 
     const unsubscribe = subscribeStorageChanges(onStorage);
@@ -319,15 +307,11 @@ export function App() {
   };
 
   const changeAiModel = (nextModel) => {
-    const normalized = retiredModelFallbacks[nextModel] || nextModel || DEFAULT_AI_MODEL;
-    setSelectedAiModel(normalized);
-    void setSync({ selectedAiModel: normalized });
+    setSelectedAiModel(nextModel);
+    void setLocal({ selectedAiModel: nextModel });
   };
 
-  const aiModelOptions = useMemo(() => {
-    if (AI_MODEL_OPTIONS.some((opt) => opt.value === selectedAiModel)) return AI_MODEL_OPTIONS;
-    return [{ value: selectedAiModel, label: `${selectedAiModel} (custom)` }, ...AI_MODEL_OPTIONS];
-  }, [selectedAiModel]);
+  const { options: aiModelOptions } = useModelCatalog(enableSummaries, selectedAiModel);
 
   return (
     <div class={`v2-root ${modalOnlyMode ? 'modal-only' : ''}`}>

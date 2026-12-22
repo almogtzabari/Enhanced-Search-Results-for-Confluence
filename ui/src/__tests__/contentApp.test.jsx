@@ -126,6 +126,15 @@ async function loadContentAppModule() {
   return import('../contentApp.jsx');
 }
 
+async function unmountLauncher() {
+  const root = document.getElementById(ROOT_ID);
+  if (!root) return;
+  // Use the Preact instance loaded after resetModules so idle prefetches and
+  // listeners are cancelled before the next test replaces the page and fetch.
+  const { render } = await import('preact');
+  render(null, root);
+}
+
 async function flush() {
   await act(async () => {
     await Promise.resolve();
@@ -173,7 +182,8 @@ describe('contentApp', () => {
     document.title = 'My Confluence Page';
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await unmountLauncher();
     try {
       window.dispatchEvent(new Event('beforeunload'));
     } catch {
@@ -258,6 +268,7 @@ describe('contentApp', () => {
     clickByAriaLabel('Extension Settings');
     expect(runtimeWithOpenOptions.chrome.runtime.openOptionsPage).toHaveBeenCalledTimes(1);
 
+    await unmountLauncher();
     document.body.innerHTML = '';
     document.head.innerHTML = '';
     delete window[LOADER_FLAG];
